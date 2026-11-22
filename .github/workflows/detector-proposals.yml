@@ -1,0 +1,115 @@
+name: Image proposals (v3 + OmDet-Turbo), ONNX Runtime and Apertix
+
+# Runs detector/OnnxBench.java on every screenshot of detector/images: the two detectors through
+# ONNX Runtime, then the selection and the contours through the OpenCV of the OculiX API fat jar.
+# For each image, the annotated PNG and its JSON are uploaded as an artifact, with the run log.
+# A measure, not a gate.
+#
+# Weights come from two releases of this repository:
+#   v3-onnx     model.onnx (232 MB)
+#   omdet-onnx  omdet_turbo_image.onnx (216 MB), omdet_turbo_image.json,
+#               class_features.bin, task_features.bin, task_mask.bin
+# ONNX Runtime 1.31.1 comes from Maven Central, checked against the SHA-256 of the jar used locally.
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: OculiX branch to build
+        default: chore/global-bug-fixes
+      threads:
+        description: ONNX Runtime threads
+        default: "4"
+
+permissions:
+  contents: read
+
+jobs:
+  propose:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            profile: complete-lux-jar
+            jar: complete-lux
+          - os: windows-latest
+            profile: complete-win-jar
+            jar: complete-win
+          - os: macos-15
+            profile: complete-mac-jar
+            jar: complete-mac
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          repository: oculix-org/Oculix
+          ref: ${{ inputs.branch }}
+          path: oculix
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Build the API fat jar (Apertix resolved from Central into .m2)
+        shell: bash
+        working-directory: oculix
+        run: mvn -B -pl API -am package -DskipTests -P${{ matrix.profile }}
+
+      - name: Fetch the weights from the two releases
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p weights/omdet
+          gh release download v3-onnx -R ${{ github.repository }} -p model.onnx -D weights
+          gh release download omdet-onnx -R ${{ github.repository }} -D weights/omdet
+          ls -l weights weights/omdet
+
+      - name: Fetch ONNX Runtime 1.31.1 from Maven Central and check it
+        shell: bash
+        env:
+          SUM: 854b4fae9b5202371eb8cd978d2e872eafb75664ef2db2f3c91f2b095b518b62
+        run: |
+          curl -fsSL -o onnxruntime.jar https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime/1.31.1/onnxruntime-1.31.1.jar
+          if command -v sha256sum > /dev/null; then
+            echo "$SUM  onnxruntime.jar" | sha256sum -c -
+          else
+            echo "$SUM  onnxruntime.jar" | shasum -a 256 -c -
+          fi
+
+      - name: A display for the Linux runner
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+
+      - name: Run the detector on detector/images
+        shell: bash
+        run: |
+          JAR=$(ls oculix/API/target/oculixapi-*-${{ matrix.jar }}.jar)
+          echo "jar: $JAR"
+          SEP=":"
+          RUN="java"
+          if [ "$RUNNER_OS" = "Windows" ]; then SEP=";"; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then RUN="xvfb-run -a java"; fi
+          $RUN --enable-native-access=ALL-UNNAMED \
+            -Dbench.here=bench \
+            -Dbench.v3=weights/model.onnx \
+            -Dbench.omdet=weights/omdet \
+            -Dbench.images=detector/images \
+            -Dbench.python=no-python-output \
+            -cp "onnxruntime.jar${SEP}${JAR}" \
+            detector/OnnxBench.java --threads ${{ inputs.threads }} 2>&1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: proposals-${{ matrix.os }}
+          path: bench/out
+          if-no-files-found: warn
