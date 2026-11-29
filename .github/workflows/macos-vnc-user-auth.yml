@@ -1,0 +1,92 @@
+name: macOS VNC login with a user name
+
+# tigervnc-java-oculix#17: a modern Mac asks for a user name and a password
+# (Apple Diffie-Hellman, type 30). This turns on Screen Sharing without the legacy
+# VNC password, gives the runner user a password, and logs in from the same runner
+# through the headless client: once with the user name (the fix), once without
+# (the behaviour before the fix). Nothing leaves the runner: no tunnel, no viewer.
+# The jar is the local build attached to the tigervnc-3.0.0-test pre-release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runner
+        type: choice
+        options: [macos-15, macos-26, macos-15-intel]
+        default: macos-15
+
+jobs:
+  login:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 20
+    env:
+      # Throwaway runner, unreachable from outside: a plain password is enough.
+      RUNNER_PW: Oculix-17-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: macOS version
+        run: sw_vers
+
+      - name: Get the tigervnc 3.0.0 jar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download tigervnc-3.0.0-test --repo "$GITHUB_REPOSITORY" --pattern 'tigervnc-java-oculix-3.0.0.jar'
+          ls -l tigervnc-java-oculix-3.0.0.jar
+
+      - name: Give the runner user a password
+        run: |
+          sudo dscl . -passwd "/Users/$USER" "$RUNNER_PW"
+          echo "user: $USER"
+
+      - name: Turn on Screen Sharing, user name and password only
+        run: |
+          KS=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
+          sudo "$KS" -activate -configure -access -on -allowAccessFor -allUsers -privs -all \
+            -clientopts -setvnclegacy -vnclegacy no \
+            -restart -agent -console 2>&1 | tee kickstart.log
+          sleep 5
+          if nc -z localhost 5900; then echo "VNC PORT 5900 OPEN"; else echo "VNC PORT 5900 CLOSED"; exit 1; fi
+
+      - name: Log in WITH the user name (the fix)
+        id: with_user
+        continue-on-error: true
+        run: |
+          java -cp tigervnc-java-oculix-3.0.0.jar vnc-auth/MacAuthProbe.java "$USER" "$RUNNER_PW" frame-with-user.png 2>&1 | tee login-with-user.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Log in WITHOUT the user name (before the fix)
+        id: without_user
+        continue-on-error: true
+        run: |
+          java -cp tigervnc-java-oculix-3.0.0.jar vnc-auth/MacAuthProbe.java "" "$RUNNER_PW" frame-without-user.png 2>&1 | tee login-without-user.log
+          exit ${PIPESTATUS[0]}
+
+      - name: Verdict
+        run: |
+          echo "with user name    : $(grep -h '^RESULT:' login-with-user.log || echo 'no RESULT line')"
+          echo "without user name : $(grep -h '^RESULT:' login-without-user.log || echo 'no RESULT line')"
+          if [ "${{ steps.with_user.outcome }}" = "success" ] && [ "${{ steps.without_user.outcome }}" != "success" ]; then
+            echo "VERDICT: #17 FIXED - the user name gets in, its absence does not"
+          else
+            echo "VERDICT: NOT PROVEN - see the two logs"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vnc-user-auth-${{ inputs.os }}
+          path: |
+            kickstart.log
+            login-with-user.log
+            login-without-user.log
+            frame-*.png
+          if-no-files-found: ignore
