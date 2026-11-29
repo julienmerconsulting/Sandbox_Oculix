@@ -22,6 +22,9 @@ jobs:
     timeout-minutes: 20
     env:
       # Throwaway runner, unreachable from outside: a plain password is enough.
+      # A user of our own: macOS won't change the runner user's password without
+      # the old one (eDSAuthFailed).
+      VNC_USER: oculixvnc
       RUNNER_PW: Oculix-17-test
     steps:
       - uses: actions/checkout@v4
@@ -41,10 +44,10 @@ jobs:
           gh release download tigervnc-3.0.0-test --repo "$GITHUB_REPOSITORY" --pattern 'tigervnc-java-oculix-3.0.0.jar'
           ls -l tigervnc-java-oculix-3.0.0.jar
 
-      - name: Give the runner user a password
+      - name: Create a user with a known password
         run: |
-          sudo dscl . -passwd "/Users/$USER" "$RUNNER_PW"
-          echo "user: $USER"
+          sudo sysadminctl -addUser "$VNC_USER" -password "$RUNNER_PW" 2>&1
+          id "$VNC_USER"
 
       - name: Turn on Screen Sharing, user name and password only
         run: |
@@ -59,7 +62,7 @@ jobs:
         id: with_user
         continue-on-error: true
         run: |
-          java -cp tigervnc-java-oculix-3.0.0.jar vnc-auth/MacAuthProbe.java "$USER" "$RUNNER_PW" frame-with-user.png 2>&1 | tee login-with-user.log
+          java -cp tigervnc-java-oculix-3.0.0.jar vnc-auth/MacAuthProbe.java "$VNC_USER" "$RUNNER_PW" frame-with-user.png 2>&1 | tee login-with-user.log
           exit ${PIPESTATUS[0]}
 
       - name: Log in WITHOUT the user name (before the fix)
