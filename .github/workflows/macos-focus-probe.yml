@@ -1,0 +1,161 @@
+name: macOS focus probe
+
+# A and B are two windows of the same process and A has the keyboard.
+# Does App.focus("unique title of B") really give the keyboard to B?
+# The jar under test is chosen at launch, so the same probe runs before and after a fix.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release of this repository that holds the jar to test
+        required: true
+        default: cross-os-test
+      jar_asset:
+        description: File name of the OculiX IDE mac jar in that release
+        required: true
+        default: oculixide-5.0.0-complete-mac.jar
+      settle_seconds:
+        description: Pause between App.focus and the typing, in seconds (no action during it)
+        required: true
+        default: '1'
+
+permissions:
+  contents: read
+
+jobs:
+  focus:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      JAR_ASSET: ${{ inputs.jar_asset }}
+      FOCUS_SETTLE_SECONDS: ${{ inputs.settle_seconds }}
+      FOCUS_TITLE_A: OculiX-Focus-Probe-Alpha
+      FOCUS_TITLE_B: OculiX-Focus-Probe-Bravo
+      FOCUS_TEXT: test-focus-B
+      FOCUS_PROBE_DIR: ${{ github.workspace }}/result
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Download the jar to test and record where it comes from
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p result
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -p "$JAR_ASSET"
+          {
+            echo "JAR_REPOSITORY: $GITHUB_REPOSITORY"
+            echo "JAR_RELEASE_TAG: $RELEASE_TAG"
+            echo "JAR_ASSET: $JAR_ASSET"
+            echo "JAR_SHA256: $(shasum -a 256 "$JAR_ASSET" | cut -d ' ' -f 1)"
+            echo "JAR_BYTES: $(wc -c < "$JAR_ASSET" | tr -d ' ')"
+            echo "--- release, as GitHub describes it"
+            gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" \
+              --json tagName,name,targetCommitish,publishedAt,isPrerelease,body \
+              || echo "(release description not available)"
+            echo
+            echo "--- asset, as GitHub describes it"
+            gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json assets \
+              --jq ".assets[] | select(.name == \"$JAR_ASSET\")" \
+              || echo "(asset description not available)"
+          } > result/jar.txt
+          cat result/jar.txt
+
+      - name: Architecture and display
+        run: |
+          {
+            echo "RUNNER: ${{ matrix.os }}"
+            echo "ARCHITECTURE: $(uname -m)"
+            sw_vers
+            java -version 2>&1
+          } > result/machine.txt
+          cat result/machine.txt
+          system_profiler SPDisplaysDataType
+
+      - name: Start the witness, a process of its own with two windows
+        run: |
+          java focus-probe/FocusWitness.java "$FOCUS_PROBE_DIR" > result/witness.log 2>&1 &
+          echo $! > witness.pid
+          for i in $(seq 1 120); do
+            [ -f result/witness-ready.txt ] && break
+            [ -f result/witness-failed.txt ] && break
+            sleep 0.5
+          done
+          if [ ! -f result/witness-ready.txt ]; then
+            echo "The witness did not open its two windows."
+            cat result/witness-failed.txt 2>/dev/null || true
+            cat result/witness.log
+            exit 1
+          fi
+          cat result/witness-ready.txt
+          sleep 2
+          screencapture -x result/before.png
+
+      - name: App.focus on the title of B, then type, from an OculiX script
+        run: |
+          java -jar "$JAR_ASSET" -d 3 -r focus-probe/focus_probe.sikuli > result/oculix.log 2>&1 || true
+          sleep 1
+          screencapture -x result/after.png
+
+      - name: The witness reads its two fields and gives the verdict
+        if: always()
+        run: |
+          if [ -f witness.pid ] && kill -0 "$(cat witness.pid)" 2>/dev/null; then
+            touch result/verdict-request
+            for i in $(seq 1 60); do
+              [ -f result/verdict.txt ] && break
+              sleep 0.5
+            done
+          fi
+          if [ ! -f result/verdict.txt ]; then
+            {
+              echo "VERDICT: FAIL"
+              echo "REASON: the witness gave no verdict (it was not running, or did not answer within 30 s)"
+            } > result/verdict.txt
+          fi
+          kill "$(cat witness.pid 2>/dev/null)" 2>/dev/null || true
+
+      - name: Logs
+        if: always()
+        run: |
+          echo "===== jar";      cat result/jar.txt      2>/dev/null || true
+          echo "===== machine";  cat result/machine.txt  2>/dev/null || true
+          echo "===== witness";  cat result/witness.log  2>/dev/null || true
+          echo "===== precheck"; cat result/precheck.txt result/precheck-failed.txt 2>/dev/null || true
+          echo "===== armed";    cat result/armed.txt result/arm-failed.txt 2>/dev/null || true
+          echo "===== OculiX";   cat result/oculix.log   2>/dev/null || true
+          echo "===== verdict";  cat result/verdict.txt  2>/dev/null || true
+
+      # The jar may well exit 0: the colour of the job comes from here and from nowhere else.
+      - name: PASS only if B holds the text and A stayed empty
+        if: always()
+        run: |
+          if [ -f result/precheck-failed.txt ]; then
+            echo "::error::$(cat result/precheck-failed.txt)"
+            exit 1
+          fi
+          if [ ! -f result/verdict.txt ]; then
+            echo "::error::REASON: no verdict file"
+            exit 1
+          fi
+          cat result/verdict.txt
+          if ! grep -q "^VERDICT: PASS$" result/verdict.txt; then
+            echo "::error::$(grep '^REASON:' result/verdict.txt || echo 'REASON: the verdict file has no reason')"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: focus-${{ matrix.os }}
+          path: result/
