@@ -21,6 +21,12 @@ on:
         description: File name of the probe in that release
         required: true
         default: CompositorProbe.java
+      wait_before:
+        description: Seconds to wait before the probe, time to open the stream
+        default: '90'
+      watch_minutes:
+        description: Minutes to keep the runner alive after the probe
+        default: '2'
 
 permissions:
   contents: read
@@ -30,9 +36,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26]
+        os: [macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
       JAR_ASSET: ${{ inputs.jar_asset }}
@@ -42,6 +48,35 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+
+      # The screen of the runner, live in a browser of the tailnet:
+      # http://runner-mac:8080/live. The stream takes one viewer at a time.
+      - name: Join the tailnet as runner-mac
+        uses: tailscale/github-action@v3
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: runner-mac
+
+      - name: Install ffmpeg
+        run: |
+          brew install ffmpeg
+
+      - name: Stream the screen as MJPEG, on the tailnet address only
+        run: |
+          mkdir -p result
+          TSIP=$(tailscale ip -4 | head -1)
+          echo "tailnet address: $TSIP"
+          ffmpeg -hide_banner -f avfoundation -list_devices true -i "" > result/devices.txt 2>&1 || true
+          cat result/devices.txt
+          IDX=$(grep -o '\[[0-9]*\] Capture screen 0' result/devices.txt | grep -o '[0-9]*' | head -1)
+          echo "screen device index: $IDX"
+          nohup bash -c "while true; do ffmpeg -hide_banner -loglevel warning -f avfoundation -framerate 30 -capture_cursor 1 -i '${IDX}:none' -vf scale=1280:-2 -r 15 -c:v mjpeg -q:v 6 -f mpjpeg -content_type 'multipart/x-mixed-replace;boundary=ffmpeg' -listen 1 http://${TSIP}:8080/live; sleep 1; done" > result/ffmpeg.log 2>&1 &
+          sleep 3
+          echo "Open http://runner-mac:8080/live in your browser"
+
+      - name: Time to open the stream
+        run: |
+          sleep ${{ inputs.wait_before }}
 
       - name: Download the jar and the probe, and record where they come from
         env:
@@ -81,6 +116,10 @@ jobs:
           java --enable-native-access=ALL-UNNAMED -cp "$JAR_ASSET" "$PROBE_ASSET" "$PWD/result/probe" \
             > result/probe.log 2>&1 || true
           screencapture -x result/after.png
+
+      - name: Keep the runner alive to watch
+        run: |
+          sleep $(( ${{ inputs.watch_minutes }} * 60 ))
 
       - name: What the probe says
         if: always()
