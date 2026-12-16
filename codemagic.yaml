@@ -1,0 +1,71 @@
+# The whole-desktop probe of OculiX on a Codemagic Mac: screens, capture, find with an
+# offset, typing, paste, clipboard, one OCR, pointer position, double click, wheel and
+# the App window functions, against the desktop's own text editor.
+#
+# Start it by hand (Start new build) with "Enable SSH/VNC access" ticked: the link
+# "Explore build machine via SSH or VNC/RDP client" then gives what a VNC client needs
+# to watch the Mac while the probe runs. The jar under test and the probe come from a
+# release of this repository.
+
+workflows:
+  compositor-probe:
+    name: macOS compositor probe
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      java: 21
+      vars:
+        RELEASE_URL: https://github.com/julienmerconsulting/Sandbox_Oculix/releases/download/wayland-tour
+        JAR_ASSET: oculixide-5.0.0-complete-mac.jar
+        PROBE_ASSET: CompositorProbe.java
+        # Seconds left to connect a VNC client before the probe starts.
+        WAIT_BEFORE: "90"
+        # Seconds the Mac stays as the probe left it, to look at it.
+        WATCH_AFTER: "120"
+    scripts:
+      - name: Download the jar and the probe, and record what they are
+        script: |
+          mkdir -p result
+          curl -fL --retry 3 -o "$JAR_ASSET" "$RELEASE_URL/$JAR_ASSET"
+          curl -fL --retry 3 -o "$PROBE_ASSET" "$RELEASE_URL/$PROBE_ASSET"
+          shasum -a 256 "$JAR_ASSET" "$PROBE_ASSET" | tee result/assets.txt
+          ls -l "$JAR_ASSET" "$PROBE_ASSET" | tee -a result/assets.txt
+
+      - name: Machine
+        script: |
+          {
+            echo "ARCHITECTURE: $(uname -m)"
+            sw_vers
+            java -version 2>&1
+          } | tee result/machine.txt
+
+      - name: Time to connect a VNC client
+        script: sleep "$WAIT_BEFORE"
+
+      - name: Run the probe
+        script: |
+          screencapture -x result/before.png || true
+          java --enable-native-access=ALL-UNNAMED -cp "$JAR_ASSET" "$PROBE_ASSET" "$PWD/result/probe" \
+            > result/probe.log 2>&1 || true
+          screencapture -x result/after.png || true
+          echo "===== probe, its own lines"
+          grep -E '^\[(probe|error)\]' result/probe.log || true
+
+      - name: Time to look at the Mac
+        script: sleep "$WATCH_AFTER"
+
+      - name: Pack the result
+        script: zip -r result.zip result
+
+      # The KO lines are the result, not a failure of the run: the build is red only
+      # when the probe did not get as far as its summary.
+      - name: The probe must reach its summary
+        script: |
+          if ! grep -qE '^\[probe\] === [0-9]+ KO$' result/probe.log; then
+            echo "the probe did not reach its summary line"
+            tail -n 40 result/probe.log || true
+            exit 1
+          fi
+          grep -E '^\[probe\] (===|KO )' result/probe.log
+    artifacts:
+      - result.zip
