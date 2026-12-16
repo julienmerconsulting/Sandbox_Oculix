@@ -1,0 +1,109 @@
+name: macOS compositor probe
+
+# The whole-desktop probe of OculiX on a macOS runner: screens, capture, find with an
+# offset, typing, paste, clipboard, one OCR, pointer position, double click, wheel and
+# the App window functions, all through the public API and against the desktop's own
+# text editor. The jar under test and the probe both come from a release of this
+# repository, so the same run can be repeated on another build.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release of this repository that holds the jar and the probe
+        required: true
+        default: wayland-tour
+      jar_asset:
+        description: File name of the OculiX IDE mac jar in that release
+        required: true
+        default: oculixide-5.0.0-complete-mac.jar
+      probe_asset:
+        description: File name of the probe in that release
+        required: true
+        default: CompositorProbe.java
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      JAR_ASSET: ${{ inputs.jar_asset }}
+      PROBE_ASSET: ${{ inputs.probe_asset }}
+    steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Download the jar and the probe, and record where they come from
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p result
+          gh release download "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" -p "$JAR_ASSET" -p "$PROBE_ASSET"
+          {
+            echo "REPOSITORY: $GITHUB_REPOSITORY"
+            echo "RELEASE_TAG: $RELEASE_TAG"
+            echo "JAR_ASSET: $JAR_ASSET"
+            echo "JAR_SHA256: $(shasum -a 256 "$JAR_ASSET" | cut -d ' ' -f 1)"
+            echo "JAR_BYTES: $(wc -c < "$JAR_ASSET" | tr -d ' ')"
+            echo "PROBE_ASSET: $PROBE_ASSET"
+            echo "PROBE_SHA256: $(shasum -a 256 "$PROBE_ASSET" | cut -d ' ' -f 1)"
+            echo "--- assets, as GitHub describes them"
+            gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --json assets \
+              --jq ".assets[] | select(.name == \"$JAR_ASSET\" or .name == \"$PROBE_ASSET\")" \
+              || echo "(asset description not available)"
+          } > result/assets.txt
+          cat result/assets.txt
+
+      - name: Architecture and display
+        run: |
+          {
+            echo "RUNNER: ${{ matrix.os }}"
+            echo "ARCHITECTURE: $(uname -m)"
+            sw_vers
+            java -version 2>&1
+          } > result/machine.txt
+          cat result/machine.txt
+          system_profiler SPDisplaysDataType
+
+      - name: Run the probe
+        run: |
+          screencapture -x result/before.png
+          java --enable-native-access=ALL-UNNAMED -cp "$JAR_ASSET" "$PROBE_ASSET" "$PWD/result/probe" \
+            > result/probe.log 2>&1 || true
+          screencapture -x result/after.png
+
+      - name: What the probe says
+        if: always()
+        run: |
+          echo "===== assets";  cat result/assets.txt  2>/dev/null || true
+          echo "===== machine"; cat result/machine.txt 2>/dev/null || true
+          echo "===== probe, its own lines"
+          grep -E '^\[(probe|error)\]' result/probe.log 2>/dev/null || true
+
+      # The KO lines are the result, not a failure of the run: the job is red only when
+      # the probe did not get as far as its summary.
+      - name: The probe must reach its summary
+        if: always()
+        run: |
+          if ! grep -qE '^\[probe\] === [0-9]+ KO$' result/probe.log 2>/dev/null; then
+            echo "::error::the probe did not reach its summary line"
+            tail -n 40 result/probe.log 2>/dev/null || true
+            exit 1
+          fi
+          grep -E '^\[probe\] (===|KO )' result/probe.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compositor-probe-${{ matrix.os }}
+          path: result/
