@@ -1,0 +1,148 @@
+name: OculiX V5 - GNOME on a fresh runner
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gnome:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RELEASE_TAG: v5-gnome-runner-20270101
+      IDE_JAR: oculixide-5.0.0-complete-lux.jar
+      IDE_SHA256: e8f54615d49e9f662dcddcfa5f4c51382e9c19a9f5c7a011965fb806a03c6585
+    steps:
+      - name: Fetch and verify the exact Linux IDE build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p input out
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$IDE_JAR" --dir input
+          printf '%s  %s\n' "$IDE_SHA256" "input/$IDE_JAR" | sha256sum --check
+          chmod 755 input
+          chmod 644 "input/$IDE_JAR"
+          sha256sum "input/$IDE_JAR" > out/sha256.txt
+
+      - name: Write the Jython probe for the public -r entry point
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > input/smoke.py <<'PY'
+          from java.io import File
+          from java.lang import System, Thread
+          from javax.imageio import ImageIO
+          from org.sikuli.script import Location, Mouse, Screen
+          from org.sikuli.support.devices import WaylandBackend
+
+          results = System.getenv("PROBE_DIR")
+          if not File(results, "started").createNewFile():
+              File(results, "duplicate").createNewFile()
+              raise AssertionError("The script started twice")
+          if not WaylandBackend.isGnomeWayland() or not WaylandBackend.active():
+              raise AssertionError("Expected the GNOME Wayland engine")
+          service = WaylandBackend.windows()
+          if service is None or not service.isReady():
+              raise AssertionError("The GNOME extension did not answer the script")
+          if Screen.getNumberScreens() != 1:
+              raise AssertionError("Expected exactly one virtual monitor")
+          screen = Screen(0)
+          bounds = screen.getBounds()
+          print("GNOME display %s, bounds %s" % (System.getenv("WAYLAND_DISPLAY"), bounds))
+          if (bounds.width, bounds.height) != (1280, 720):
+              raise AssertionError("Unexpected virtual monitor size")
+          for x, y in [(250, 180), (900, 520)]:
+              if Mouse.move(Location(x, y)) != 1:
+                  raise AssertionError("Mouse.move failed")
+              for attempt in range(40):
+                  Thread.sleep(50)
+                  p = Mouse.at()
+                  if p is not None and abs(p.x - x) <= 1 and abs(p.y - y) <= 1:
+                      break
+              else:
+                  raise AssertionError("Expected (%d, %d), got %s" % (x, y, p))
+              print("Pointer OK at (%d, %d)" % (p.x, p.y))
+          image = screen.capture().getImage()
+          if not ImageIO.write(image, "png", File(results, "desktop.png")):
+              raise AssertionError("Cannot write the desktop image")
+          if (image.getWidth(), image.getHeight()) != (1280, 720):
+              raise AssertionError("Unexpected capture dimensions")
+          if all(image.getRGB(x, y) == image.getRGB(0, 0)
+                 for x in range(0, 1280, 8) for y in range(0, 720, 8)):
+              raise AssertionError("The screen capture is uniform")
+          File(results, "passed").createNewFile()
+          print("Probe passed. Returning 37 to verify exit code propagation.")
+          raise SystemExit(37)
+          PY
+
+      - name: Run the released jar in an empty Ubuntu container
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only the jar and probe enter the container. No host display, token or Docker socket.
+          docker run --rm --init -i --shm-size=512m \
+            --mount "type=bind,src=$PWD/input,dst=/input,readonly" \
+            --mount "type=bind,src=$PWD/out,dst=/out" \
+            --env GITHUB_ACTIONS --env IDE_JAR --env OCULIX_MONITOR=1280x720 \
+            ubuntu:24.04 bash -s <<'CONTAINER' 2>&1 | tee out/container.log
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update </dev/null
+          apt-get install -y --no-install-recommends openjdk-21-jre-headless </dev/null
+          java -version
+          test "$GITHUB_ACTIONS" = true
+          for tool in gnome-shell Xwayland pipewire; do
+            if command -v "$tool"; then echo "Unexpected preinstalled desktop tool: $tool"; exit 1; fi
+          done
+          mkdir -p /tmp/smoke.sikuli
+          cp /input/smoke.py /tmp/smoke.sikuli/smoke.py
+          cd /tmp
+          export OCULIX_AUTO_INSTALL=1
+          command=(java -jar "/input/$IDE_JAR" -r smoke.sikuli)
+
+          # This image has no sudo. A failed installation must stop before Jython.
+          install -d -o nobody -g nogroup /tmp/denied
+          status=0
+          runuser -u nobody -- env HOME=/tmp/denied PROBE_DIR=/tmp/denied \
+            timeout -k 5s 90s "${command[@]}" </dev/null > /out/denied.log 2>&1 || status=$?
+          cat /out/denied.log
+          test "$status" -eq 1
+          [[ $(< /out/denied.log) == *"Supply root or non-interactive sudo for apt-get"* ]]
+          test ! -e /tmp/denied/started
+          echo "PASS: denied installation stopped before the script"
+
+          # Let the jar alone install the desktop and run the script.
+          export PROBE_DIR=/tmp/verified
+          mkdir "$PROBE_DIR"
+          status=0
+          timeout -k 30s 20m "${command[@]}" </dev/null 2>&1 | tee /out/runner.log || status=$?
+          if [[ -f $PROBE_DIR/desktop.png ]]; then
+            install -m 0644 "$PROBE_DIR/desktop.png" /out/desktop.png
+          fi
+          printf 'Observed exit code %s, expected 37\n' "$status"
+          test "$status" -eq 37
+          test -f "$PROBE_DIR/started"
+          test ! -e "$PROBE_DIR/duplicate"
+          test -f "$PROBE_DIR/passed"
+          test -s /out/desktop.png
+          starts=0
+          while IFS= read -r line; do
+            if [[ $line == "GNOME job: session ready, starting job" ]]; then starts=$((starts + 1)); fi
+          done < /out/runner.log
+          test "$starts" -eq 1
+          echo "PASS: one desktop, one script, pointer, capture and exit code"
+          CONTAINER
+
+      - name: Keep logs, checksum and virtual display capture
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gnome-runner-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/
+          if-no-files-found: warn
+          retention-days: 7
