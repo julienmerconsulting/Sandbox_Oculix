@@ -2,6 +2,15 @@ name: OculiX V5 - GNOME on a fresh runner
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Sandbox release tag containing the complete Linux IDE jar
+        type: string
+        required: true
+      ide_sha256:
+        description: SHA-256 of the locally built IDE jar (64 hexadecimal digits)
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -11,9 +20,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      RELEASE_TAG: v5-gnome-runner-20270101
+      RELEASE_TAG: ${{ inputs.release_tag }}
       IDE_JAR: oculixide-5.0.0-complete-lux.jar
-      IDE_SHA256: e8f54615d49e9f662dcddcfa5f4c51382e9c19a9f5c7a011965fb806a03c6585
+      IDE_SHA256: ${{ inputs.ide_sha256 }}
     steps:
       - name: Fetch and verify the exact Linux IDE build
         shell: bash
@@ -21,6 +30,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "Invalid release tag"; exit 1; }
+          [[ "$IDE_SHA256" =~ ^[a-fA-F0-9]{64}$ ]] || { echo "Invalid SHA-256"; exit 1; }
           mkdir -p input out
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern "$IDE_JAR" --dir input
