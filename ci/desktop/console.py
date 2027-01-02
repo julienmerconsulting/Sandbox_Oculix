@@ -23,7 +23,9 @@ def request(command, **args):
 
 
 request("qmp_capabilities")
-if sys.argv[2] == "quit":
+if sys.argv[2] == "skip-tour":
+    request("send-key", keys=[{"type": "qcode", "data": "esc"}])
+elif sys.argv[2] == "quit":
     request("quit")
 else:
     request("screendump", filename=str(pathlib.Path(sys.argv[2]).resolve()), format="png")

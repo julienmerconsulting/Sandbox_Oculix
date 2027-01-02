@@ -67,6 +67,13 @@ case "$1" in
   baseline)
     guest 'sudo -n bash session.sh baseline' 2>&1 | tee out/baseline.txt
     console before
+    # GNOME Shell's first-login dialog binds Skip to Escape. Use the actual
+    # console on this disposable machine, without changing Shell settings.
+    if [[ $(guest 'sudo -n cat /home/pilot/evidence/desktop') == gnome ]]; then
+      python3 console.py "$state/qmp" skip-tour
+      sleep 2
+      console after-tour
+    fi
     # Deliver the binary only after the desktop is live.
     copy oculixide-5.0.0-complete-lux.jar fedora@127.0.0.1:ide.jar
     guest 'sudo -n install -m 0644 ide.jar /home/pilot/ide.jar'
@@ -99,6 +106,14 @@ case "$1" in
       for i in {1..15}; do [[ -S $state/qmp ]] || break; sleep 1; done
       if [[ -S $state/qmp ]]; then python3 console.py "$state/qmp" quit || true; fi
     fi
+    {
+      echo '### Desktop integration'
+      for step in install enable check 1/exit 2/exit; do
+        file=out/$step
+        if [[ $step != */exit ]]; then file=$file.exit; fi
+        if [[ -s $file ]]; then printf -- '- `%s` returned `%s`\n' "$step" "$(cat "$file")"; fi
+      done
+    } >> "$GITHUB_STEP_SUMMARY"
     if [[ ! -s out/baseline.txt && -f $state/serial.txt ]]; then tail -100 "$state/serial.txt" > out/boot.txt; fi
     ;;
   *) exit 64 ;;

@@ -68,6 +68,7 @@ if [[ $1 == baseline ]]; then
   pgrep -u "$uid" -x "$shell"
   gui timeout 8s wayland-info > evidence/wayland.txt
   gui timeout 8s xdpyinfo > evidence/xwayland.txt
+  echo "$actual" > evidence/desktop
   session_id > /run/desktop-baseline
   cat /run/desktop-baseline
   loginctl show-session "$(cut -d' ' -f1 /run/desktop-baseline)" -p User -p Service -p Type -p State -p Class -p Desktop -p Remote
@@ -155,12 +156,14 @@ case "$1" in
     pass=$2
     shift 2
     rc=0
-    gui env "PROBE_PASS=$pass" timeout -k 10s 180s "$@" || rc=$?
+    # Only authorize the public command, inside this disposable guest.
+    echo "OCULIX_AUTO_INSTALL=1 $*"
+    gui env OCULIX_AUTO_INSTALL=1 "PROBE_PASS=$pass" timeout -k 10s 180s "$@" || rc=$?
     echo "$rc" > "evidence/$pass/exit"
     gui systemctl --user stop "witness-$pass" || true
     check_session
     echo "Run $pass exit $rc (expected 37)"
-    if [[ $actual == gnome ]]; then extension_state "run-$pass"; fi
+    if [[ $actual == gnome ]]; then extension_state "after-run-$pass"; fi
     setup check
     check_session
     [[ $rc == 37 && -f evidence/$pass/passed && -s evidence/$pass/desktop.png && ! -e evidence/$pass/duplicate ]] ;;
