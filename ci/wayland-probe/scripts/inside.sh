@@ -28,13 +28,22 @@ if [[ $1 == init ]]; then
   dbus-uuidgen --ensure=/etc/machine-id
   dbus-uuidgen --ensure
   mkdir -p /run/dbus
-  dbus-daemon --system --fork --nopidfile
+  if command -v apt-get >/dev/null; then
+    # Match the working GNOME fixture: private bus, no activation of systemd-logind.
+    as_user_bus=unix:path=/run/probe/system-bus
+    runuser -u tester -- dbus-daemon --session --address="$as_user_bus" --fork --nopidfile
+  else
+    dbus-daemon --system --fork --nopidfile
+  fi
   exit
 fi
 
 export XDG_RUNTIME_DIR=/run/probe XDG_CACHE_HOME=/home/tester/.cache
 export XDG_DATA_HOME=/home/tester/.local/share XDG_CONFIG_HOME=/home/tester/.config
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/probe/bus
+if [[ -S /run/probe/system-bus ]]; then
+  export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/probe/system-bus
+fi
 export LIBGL_ALWAYS_SOFTWARE=1 GITHUB_ACTIONS=true
 as_user() { runuser -u tester -- env HOME=/home/tester "$@"; }
 setup() { as_user timeout 40s java -cp /opt/ide.jar org.oculix.wayland.robot.Setup "$@"; }
@@ -52,7 +61,14 @@ packages() {
       if [[ $1 == cosmic ]]; then extras=(cosmic-comp /usr/bin/Xvfb mesa-libGL mesa-libEGL); fi
       dnf -y install java-21-openjdk /usr/bin/Xwayland /usr/bin/xdpyinfo /usr/bin/wayland-info \
         mesa-dri-drivers mesa-vulkan-drivers pipewire wireplumber dejavu-sans-fonts \
-        python3-gobject gtk4 unzip "${extras[@]}"
+        python3-gobject gtk4 unzip libcap "${extras[@]}"
+      if [[ $1 == kde ]]; then
+        # Virtual KWin needs no elevated scheduling privileges. Keep Docker's default bounds.
+        kwin=$(readlink -f "$(command -v kwin_wayland)")
+        caps=$(getcap "$kwin")
+        echo "KWin before virtual session: $kwin ${caps:-no file capabilities}"
+        if [[ -n $caps ]]; then setcap -r "$kwin"; fi
+      fi
       ;;
     *) exit 64 ;;
   esac
