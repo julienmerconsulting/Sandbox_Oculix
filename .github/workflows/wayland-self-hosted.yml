@@ -1,0 +1,128 @@
+name: OculiX V5 | GNOME on the local Wayland runner
+on:
+  workflow_dispatch:
+    inputs:
+      install_missing:
+        description: Allow Setup install for a missing GNOME extension in this account
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-local-wayland
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: [self-hosted, WAYLAND]
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Identify the inherited desktop and active Shell
+        run: |
+          set -euo pipefail
+          : "${DISPLAY:?No Xwayland display}" "${WAYLAND_DISPLAY:?No Wayland display}" "${XDG_RUNTIME_DIR:?No runtime directory}"
+          [[ ${XDG_SESSION_TYPE:-} == wayland && :${XDG_CURRENT_DESKTOP^^}: == *:GNOME:* ]] || { echo "Expected a GNOME Wayland session"; exit 1; }
+          echo "Desktop $XDG_CURRENT_DESKTOP, $XDG_SESSION_TYPE, $WAYLAND_DISPLAY, DISPLAY=$DISPLAY"
+          gnome-shell --version
+          test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+          umask 077
+          dir="$HOME/.local/state/oculix/wayland-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$dir"/{1,2,visual.sikuli}
+          echo "OCULIX_PROBE_OUTPUT=$dir" >> "$GITHUB_ENV"
+          command -v java >/dev/null || echo 'NEED_JAVA=1' >> "$GITHUB_ENV"
+          gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+            --method org.freedesktop.DBus.GetNameOwner org.gnome.Shell > "$dir/shell.owner"
+          stat -Lc '%d:%i' "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" > "$dir/socket"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ci/desktop/guest
+
+      - uses: actions/setup-java@v4
+        if: env.NEED_JAVA == '1'
+        with:
+          distribution: temurin
+          java-version: '21'
+          overwrite-settings: false
+
+      - name: Download the same Linux jar as the VM matrix
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const {data} = await github.rest.repos.getReleaseByTag({
+              ...context.repo, tag: 'v5-gnome-runner-20270101-r2'
+            })
+            const asset = data.assets.find(a => a.name === 'oculixide-5.0.0-complete-lux.jar')
+            if (!asset) throw Error('Missing Linux release')
+            const res = await github.rest.repos.getReleaseAsset({
+              ...context.repo, asset_id: asset.id, headers: {accept: 'application/octet-stream'}
+            })
+            const jar = Buffer.from(res.data)
+            const hash = require('crypto').createHash('sha256').update(jar).digest('hex')
+            if (hash !== 'c864b0460835affd29ef6e0defa0d2702bf51b6c640585cdd47c7ccee11fc86b') throw Error('Unexpected jar SHA-256')
+            require('fs').writeFileSync(process.env.OCULIX_PROBE_OUTPUT + '/ide.jar', jar, {flag:'wx', mode:0o600})
+            core.info('Verified ' + hash)
+
+      - name: Check and exercise the public runner twice in the current login
+        env:
+          ALLOW_INSTALL: ${{ inputs.install_missing }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cp ci/desktop/guest/visual.py "$OCULIX_PROBE_OUTPUT/visual.sikuli/"
+          cp ci/desktop/guest/scene.py "$OCULIX_PROBE_OUTPUT/"
+          cd "$OCULIX_PROBE_OUTPUT"
+          unset OCULIX_AUTO_INSTALL
+          java -version
+          setup() { timeout 40s java -cp ide.jar org.oculix.wayland.robot.Setup "$1"; }
+          same_session() {
+            local owner
+            owner=$(gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+              --method org.freedesktop.DBus.GetNameOwner org.gnome.Shell)
+            [[ $owner == "$(cat shell.owner)" && $(stat -Lc '%d:%i' "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY") == "$(cat socket)" ]]
+          }
+          scene=
+          stop_scene() {
+            if [[ -n $scene ]]; then
+              kill "$scene" 2>/dev/null || true
+              wait "$scene" 2>/dev/null || true
+              scene=
+            fi
+          }
+          trap stop_scene EXIT
+          for pass in 1 2; do
+            same_session
+            GDK_BACKEND=wayland GSK_RENDERER=cairo /usr/bin/python3 scene.py "$pass" > "$pass/scene.log" 2>&1 &
+            scene=$!
+            for i in {1..60}; do
+              [[ ! -s $pass/painted ]] || break
+              kill -0 "$scene" 2>/dev/null || break
+              sleep .25
+            done
+            if [[ -s $pass/painted ]]; then cat "$pass/gtk.txt"; echo; else tail -12 "$pass/scene.log"; fi
+            if [[ $pass == 1 ]]; then
+              ext="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/oculix-window-control@oculix.org"
+              if ! setup check && [[ $ALLOW_INSTALL == true && ! -e $ext && ! -L $ext ]]; then
+                install_rc=0
+                setup install || install_rc=$?
+                echo "Setup install returned $install_rc"
+              fi
+              setup probe-gnome || echo "Mutter and pointer probe returned $?"
+            fi
+            rc=0
+            PROBE_PASS="$pass" timeout -k 10s 180s java -jar ide.jar -r visual.sikuli > "$pass/runner.log" 2>&1 || rc=$?
+            echo "Pass $pass returned $rc (expected 37)"
+            tail -25 "$pass/runner.log"
+            stop_scene
+            same_session
+            [[ $rc == 37 && -f $pass/painted && -s $pass/desktop.png && -f $pass/passed && ! -f $pass/duplicate ]]
+          done
+          setup check
+          echo 'Both captures verified in the same login. Screenshots remain on the runner.' >> "$GITHUB_STEP_SUMMARY"

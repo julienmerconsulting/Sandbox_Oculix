@@ -1,5 +1,6 @@
 """An ordinary native application on the logged-in desktop."""
 from pathlib import Path
+import os
 import sys
 import gi
 
@@ -8,7 +9,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gdk, GLib, Gtk
 
 step = int(sys.argv[1])
-folder = Path.home() / "evidence" / str(step)
+folder = Path(os.environ.get("OCULIX_PROBE_OUTPUT", Path.home() / "evidence")) / str(step)
 palette = {1: "#116fc4", 2: "#bd3954"}
 
 

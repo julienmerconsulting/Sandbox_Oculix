@@ -6,7 +6,8 @@ from org.sikuli.script import Screen
 from org.sikuli.support.devices import WaylandBackend
 
 number = System.getenv("PROBE_PASS")
-folder = File(System.getProperty("user.home"), "evidence/" + number)
+root = System.getenv("OCULIX_PROBE_OUTPUT")
+folder = File(root, number) if root else File(System.getProperty("user.home"), "evidence/" + number)
 if not File(folder, "started").createNewFile():
     File(folder, "duplicate").createNewFile()
     raise AssertionError("Unexpected second execution")
