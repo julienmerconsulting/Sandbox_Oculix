@@ -7,11 +7,14 @@ mkdir "$dir"
 mkdir -p visual.sikuli
 cp /lab/visual.py visual.sikuli/visual.py
 export PROBE_DIR="$dir" GDK_BACKEND=wayland
-python3 /lab/scene.py >"$dir/scene.log" 2>&1 &
+GSK_RENDERER=cairo python3 /lab/scene.py >"$dir/scene.log" 2>&1 &
 scene=$!
 trap 'kill "$scene" 2>/dev/null || true' EXIT
 for i in {1..50}; do
-  kill -0 "$scene"
+  if ! kill -0 "$scene" 2>/dev/null; then
+    cat "$dir/scene.log" >&2
+    exit 1
+  fi
   [[ -f $dir/mapped ]] && break
   sleep .2
 done
