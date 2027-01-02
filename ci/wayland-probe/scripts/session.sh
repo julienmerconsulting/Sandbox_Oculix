@@ -39,7 +39,7 @@ for i in {1..150}; do
       timeout 3s xdpyinfo >/dev/null 2>&1 || continue
       timeout 3s wayland-info >/dev/null 2>&1 || continue
       printf '%s\n' "DISPLAY=$DISPLAY" "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" \
-        "XDG_CURRENT_DESKTOP=$XDG_CURRENT_DESKTOP" "XDG_SESSION_TYPE=wayland" > "$XDG_RUNTIME_DIR/env.tmp"
+        "XDG_SESSION_TYPE=wayland" > "$XDG_RUNTIME_DIR/env.tmp"
       mv "$XDG_RUNTIME_DIR/env.tmp" "$XDG_RUNTIME_DIR/display.env"
       echo "Ready $XDG_CURRENT_DESKTOP $WAYLAND_DISPLAY $DISPLAY"
       wait "$compositor"
