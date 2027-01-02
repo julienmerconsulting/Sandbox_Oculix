@@ -1,23 +1,22 @@
-name: OculiX | Wayland installation matrix
+name: OculiX V5 | Desktop integration
+run-name: Six full desktop sessions · ${{ inputs.release_tag }}
 on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Sandbox release containing the complete Linux IDE jar
+        description: Sandbox release containing the Linux IDE
         required: true
         default: v5-gnome-runner-20270101-r2
         type: string
       ide_sha256:
-        description: Expected SHA-256 of the complete jar
+        description: SHA-256 of the complete Linux jar
         required: true
         default: c864b0460835affd29ef6e0defa0d2702bf51b6c640585cdd47c7ccee11fc86b
         type: string
-
 permissions:
   contents: read
-
 jobs:
-  matrix:
+  integration:
     uses: ./.github/workflows/wayland-matrix.yml
     with:
       release_tag: ${{ inputs.release_tag }}

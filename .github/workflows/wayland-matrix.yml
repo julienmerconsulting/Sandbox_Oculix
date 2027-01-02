@@ -1,4 +1,4 @@
-name: Wayland | matrix
+name: Desktop selection matrix
 on:
   workflow_call:
     inputs:
@@ -8,21 +8,19 @@ on:
       ide_sha256:
         required: true
         type: string
-
 permissions:
   contents: read
-
 jobs:
-  desktop:
-    name: ${{ matrix.scenario }} / ${{ matrix.desktop }}
+  targets:
+    name: ${{ matrix.desktop }} / ${{ matrix.mode }}
     strategy:
       fail-fast: false
       matrix:
-        scenario: [existing, fresh]
         desktop: [gnome, kde, cosmic]
+        mode: [auto, explicit]
     uses: ./.github/workflows/wayland-run.yml
     with:
       desktop: ${{ matrix.desktop }}
-      scenario: ${{ matrix.scenario }}
+      mode: ${{ matrix.mode }}
       release_tag: ${{ inputs.release_tag }}
       ide_sha256: ${{ inputs.ide_sha256 }}

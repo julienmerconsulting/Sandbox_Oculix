@@ -1,11 +1,11 @@
-name: Wayland | render
+name: Desktop session
 on:
   workflow_call:
     inputs:
-      scenario:
+      desktop:
         required: true
         type: string
-      desktop:
+      mode:
         required: true
         type: string
       release_tag:
@@ -17,116 +17,72 @@ on:
 
 permissions:
   contents: read
-
 jobs:
-  probe:
+  desktop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    container:
-      image: ${{ inputs.desktop == 'gnome' && 'ubuntu:24.04' || 'fedora:43' }}
-      options: >-
-        --user root --init --shm-size=1g
-        ${{ inputs.desktop == 'cosmic' && '--device-cgroup-rule="c 10:223 rwm"' || '' }}
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
-        working-directory: ci/wayland-probe
+        working-directory: ci/desktop
     steps:
-      - name: Require an empty runner before installing any desktop
-        working-directory: ${{ github.workspace }}
-        run: |
-          set -euo pipefail
-          [[ -z ${DISPLAY:-}${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}${XDG_CURRENT_DESKTOP:-} ]]
-          for file in /proc/[0-9]*/comm; do
-            read -r process < "$file" || continue
-            case "$process" in
-              gnome-shell|kwin*|cosmic-comp|Xorg|Xwayland|Xvfb|weston|sway) echo "Unexpected $process"; exit 1 ;;
-            esac
-          done
-          if command -v apt-get >/dev/null; then
-            apt-get update
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates
-          else
-            dnf -y install git-core tar gzip
-          fi
-
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Fetch and verify the Linux jar
-        uses: actions/github-script@v7
+      - name: Verify the release on the host
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          IDE_SHA256: ${{ inputs.ide_sha256 }}
-        with:
-          script: |
-            const {data} = await github.rest.repos.getReleaseByTag({
-              ...context.repo, tag: process.env.RELEASE_TAG
-            })
-            const asset = data.assets.find(a => a.name === 'oculixide-5.0.0-complete-lux.jar')
-            if (!asset) throw Error('Missing complete Linux jar')
-            const result = await github.rest.repos.getReleaseAsset({
-              ...context.repo, asset_id: asset.id, headers: {accept: 'application/octet-stream'}
-            })
-            const jar = Buffer.from(result.data)
-            const sha = require('crypto').createHash('sha256').update(jar).digest('hex')
-            if (sha !== process.env.IDE_SHA256.toLowerCase()) throw Error('Unexpected jar SHA-256')
-            require('fs').mkdirSync('/opt', {recursive:true})
-            require('fs').writeFileSync('/opt/ide.jar', jar, {flag: 'wx'})
-            core.info('Verified ' + sha)
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ inputs.release_tag }}
+          SHA256: ${{ inputs.ide_sha256 }}
+        run: |
+          [[ $RELEASE =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && $SHA256 =~ ^[[:xdigit:]]{64}$ ]]
+          mkdir out
+          jar=oculixide-5.0.0-complete-lux.jar
+          gh release download "$RELEASE" --repo "$GITHUB_REPOSITORY" --pattern "$jar"
+          printf '%s  %s\n' "$SHA256" "$jar" | sha256sum --check
+          sha256sum "$jar" > out/release.sha256
 
-      - name: Start a clean reference desktop without OculiX prerequisites
-        if: inputs.scenario == 'existing'
+      - name: Boot a blank Fedora machine
+        run: bash machine.sh boot
+
+      - name: Install the desktop environment and log in through the display manager
+        env:
+          DESKTOP: ${{ inputs.desktop }}
+        run: bash machine.sh provision "$DESKTOP"
+
+      - name: Record the running session before installing OculiX
+        run: bash machine.sh baseline
+
+      - name: Automatic selection
+        if: inputs.mode == 'auto'
+        run: bash machine.sh prepare
+
+      - name: Explicit selection
+        if: inputs.mode == 'explicit'
         env:
           REQUEST: ${{ inputs.desktop }}
-        run: bash scripts/inside.sh reference "$REQUEST"
+        run: bash machine.sh prepare "$REQUEST"
 
-      - name: Detect the active desktop and install prerequisites without restarting it
-        if: inputs.scenario == 'existing'
-        run: bash scripts/inside.sh prepare
-
-      - name: Prepare the requested desktop from scratch
-        if: inputs.scenario == 'fresh'
-        env:
-          REQUEST: ${{ inputs.desktop }}
-        run: bash scripts/inside.sh prepare "$REQUEST"
-
-      - name: Render first scene
-        run: bash scripts/run.sh 1
-
-      - name: First public -r
-        run: |
-          rc=0
-          timeout -k 10s 180s java -jar /opt/ide.jar -r visual.sikuli || rc=$?
-          echo "exit $rc (expected 37)"
-          echo "$rc" > "$PROBE_DIR/exit"
-          test "$rc" -eq 37
-
-      - name: Verify the first capture and change the scene
-        run: bash scripts/run.sh 2
-
-      - name: Second public -r
-        run: |
-          rc=0
-          timeout -k 10s 180s java -jar /opt/ide.jar -r visual.sikuli || rc=$?
-          echo "exit $rc (expected 37)"
-          echo "$rc" > "$PROBE_DIR/exit"
-          test "$rc" -eq 37
-
-      - name: Verify both renders, exit codes and session identity
+      - name: Verify the selected session
         env:
           EXPECTED: ${{ inputs.desktop }}
-        run: bash host.sh verify "$EXPECTED"
+        run: bash machine.sh verify "$EXPECTED"
 
-      - name: Collect diagnostics and stop owned processes
+      - name: First public -r and independent screen capture
+        run: bash machine.sh run 1 java -jar ide.jar -r visual.sikuli
+
+      - name: Second public -r in the same login
+        run: bash machine.sh run 2 java -jar ide.jar -r visual.sikuli
+
+      - name: Collect evidence and shut down the guest
         if: always()
-        run: bash host.sh finish
+        run: bash machine.sh finish
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: wayland-${{ inputs.scenario }}-${{ inputs.desktop }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ci/wayland-probe/out/
-          if-no-files-found: error
+          name: desktop-${{ inputs.desktop }}-${{ inputs.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci/desktop/out/
           retention-days: 10
+          if-no-files-found: error
