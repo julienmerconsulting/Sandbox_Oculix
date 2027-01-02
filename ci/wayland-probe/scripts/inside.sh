@@ -61,7 +61,7 @@ packages() {
       if [[ $1 == cosmic ]]; then extras=(cosmic-comp /usr/bin/Xvfb mesa-libGL mesa-libEGL); fi
       dnf -y install java-21-openjdk /usr/bin/Xwayland /usr/bin/xdpyinfo /usr/bin/wayland-info \
         mesa-dri-drivers mesa-vulkan-drivers pipewire wireplumber dejavu-sans-fonts \
-        python3-gobject gtk4 unzip libcap "${extras[@]}"
+        python3-gobject gtk4 unzip libcap 'libGLESv2.so.2()(64bit)' "${extras[@]}"
       if [[ $1 == kde ]]; then
         # Virtual KWin needs no elevated scheduling privileges. Keep Docker's default bounds.
         kwin=$(readlink -f "$(command -v kwin_wayland)")
@@ -137,6 +137,11 @@ identify() {
     *) echo "Unexpected compositor"; exit 1 ;;
   esac
   export XDG_CURRENT_DESKTOP=${actual^^}
+  if [[ $actual == gnome ]]; then
+    local auth=("$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.*)
+    [[ ${#auth[@]} == 1 && -f ${auth[0]} ]] || { echo "Missing or ambiguous Mutter Xauthority"; exit 1; }
+    export XAUTHORITY="${auth[0]}"
+  fi
   pid=$(pgrep -u tester -xo "$process")
   identity="$actual $pid $(awk '{print $22}' "/proc/$pid/stat") $(stat -c %i "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY") $DISPLAY"
   echo "Session $identity"

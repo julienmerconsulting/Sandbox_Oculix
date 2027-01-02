@@ -36,6 +36,12 @@ for i in {1..150}; do
     for x in /tmp/.X11-unix/X*; do
       [[ -S $x && $x != /tmp/.X11-unix/X99 ]] || continue
       export DISPLAY=:${x##*/X}
+      if [[ $1 == gnome ]]; then
+        [[ $DISPLAY == :0 ]] || continue
+        auth=("$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.*)
+        [[ ${#auth[@]} == 1 && -f ${auth[0]} ]] || continue
+        export XAUTHORITY="${auth[0]}"
+      fi
       timeout 3s xdpyinfo >/dev/null 2>&1 || continue
       timeout 3s wayland-info >/dev/null 2>&1 || continue
       printf '%s\n' "DISPLAY=$DISPLAY" "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" \
