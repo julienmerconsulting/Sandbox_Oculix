@@ -1,0 +1,42 @@
+name: OculiX | Wayland installation matrix
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Sandbox release containing the complete Linux IDE jar
+        required: true
+        default: v5-gnome-runner-20270101-r2
+        type: string
+      ide_sha256:
+        description: Expected SHA-256 of the complete jar
+        required: true
+        default: c864b0460835affd29ef6e0defa0d2702bf51b6c640585cdd47c7ccee11fc86b
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  existing:
+    name: existing / ${{ matrix.desktop }}
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop: [gnome, kde, cosmic]
+    uses: ./.github/workflows/wayland-existing.yml
+    with:
+      desktop: ${{ matrix.desktop }}
+      release_tag: ${{ inputs.release_tag }}
+      ide_sha256: ${{ inputs.ide_sha256 }}
+
+  fresh:
+    name: fresh / ${{ matrix.desktop }}
+    strategy:
+      fail-fast: false
+      matrix:
+        desktop: [gnome, kde, cosmic]
+    uses: ./.github/workflows/wayland-fresh.yml
+    with:
+      desktop: ${{ matrix.desktop }}
+      release_tag: ${{ inputs.release_tag }}
+      ide_sha256: ${{ inputs.ide_sha256 }}

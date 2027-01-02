@@ -1,0 +1,66 @@
+name: Wayland | existing
+on:
+  workflow_call:
+    inputs:
+      desktop:
+        required: true
+        type: string
+      release_tag:
+        required: true
+        type: string
+      ide_sha256:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: ci/wayland-probe
+    env:
+      TARGET: ${{ inputs.desktop }}
+      BOX: probe-${{ github.run_id }}-${{ github.run_attempt }}-existing-${{ inputs.desktop }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch and verify the Linux jar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          IDE_SHA256: ${{ inputs.ide_sha256 }}
+        run: bash host.sh fetch
+
+      - name: Create isolated Linux fixture
+        run: bash host.sh create "$TARGET"
+
+      - name: Start the reference desktop without OculiX
+        run: bash host.sh existing "$TARGET"
+
+      - name: Detect the running desktop and prepare it in place
+        run: bash host.sh prepare
+
+      - name: Check desktop identity and render the first scene
+        run: bash host.sh probe 1 "$TARGET"
+
+      - name: Run a second -r in the same graphical session
+        run: bash host.sh probe 2 "$TARGET"
+
+      - name: Collect diagnostics and remove the fixture
+        if: always()
+        run: bash host.sh finish
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wayland-existing-${{ inputs.desktop }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci/wayland-probe/out/
+          if-no-files-found: error
+          retention-days: 10
