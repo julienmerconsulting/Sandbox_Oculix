@@ -1,26 +1,23 @@
 #!/usr/bin/env bash
+# Start a native witness in its own step. The next step calls the jar directly.
 set -euo pipefail
-cd "$HOME"
-pass="$PROBE_PASS"
-dir="$PROBE_DIR/$pass"
-mkdir "$dir"
-mkdir -p visual.sikuli
-cp /lab/visual.py visual.sikuli/visual.py
-export PROBE_DIR="$dir" GDK_BACKEND=wayland
-GSK_RENDERER=cairo python3 /lab/scene.py >"$dir/scene.log" 2>&1 &
+case "$1" in
+  1) bash host.sh identity ;;
+  2) bash host.sh next ;;
+  *) exit 64 ;;
+esac
+export PROBE_PASS="$1" PROBE_DIR="$PWD/out/session/$1"
+mkdir -p visual.sikuli "$PROBE_DIR"
+cp scripts/visual.py visual.sikuli/visual.py
+printf 'PROBE_PASS=%s\nPROBE_DIR=%s\n' "$PROBE_PASS" "$PROBE_DIR" >> "$GITHUB_ENV"
+GSK_RENDERER=cairo GDK_BACKEND=wayland nohup /usr/bin/python3 scripts/scene.py \
+  </dev/null > "$PROBE_DIR/scene.log" 2>&1 &
 scene=$!
-trap 'kill "$scene" 2>/dev/null || true' EXIT
-for i in {1..50}; do
-  if ! kill -0 "$scene" 2>/dev/null; then
-    cat "$dir/scene.log" >&2
-    exit 1
-  fi
-  [[ -f $dir/mapped ]] && break
-  sleep .2
+echo "$scene" > out/scene.pid
+for i in {1..60}; do
+  if ! kill -0 "$scene" 2>/dev/null; then break; fi
+  if [[ -s $PROBE_DIR/mapped ]]; then exit 0; fi
+  sleep .25
 done
-test -f "$dir/mapped"
-sleep 1
-rc=0
-java -jar /opt/ide.jar -r visual.sikuli || rc=$?
-echo "Pass $pass, exit $rc (expected 37)"
-[[ $rc == 37 && -f $dir/started && ! -f $dir/duplicate && -f $dir/passed && -s $dir/desktop.png ]]
+cat "$PROBE_DIR/scene.log" >&2
+exit 1

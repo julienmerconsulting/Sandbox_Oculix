@@ -4,10 +4,11 @@ from pathlib import Path
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, Gtk
 
 folder = Path(os.environ["PROBE_DIR"])
-desktop = os.environ["PROBE_DESKTOP"].upper()
+desktop = os.environ["XDG_CURRENT_DESKTOP"].upper()
 number = os.environ["PROBE_PASS"]
 accent = "#0eae98" if number == "1" else "#e86b34"
 

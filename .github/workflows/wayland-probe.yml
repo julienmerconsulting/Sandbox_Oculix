@@ -17,26 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  existing:
-    name: existing / ${{ matrix.desktop }}
-    strategy:
-      fail-fast: false
-      matrix:
-        desktop: [gnome, kde, cosmic]
-    uses: ./.github/workflows/wayland-existing.yml
+  matrix:
+    uses: ./.github/workflows/wayland-matrix.yml
     with:
-      desktop: ${{ matrix.desktop }}
-      release_tag: ${{ inputs.release_tag }}
-      ide_sha256: ${{ inputs.ide_sha256 }}
-
-  fresh:
-    name: fresh / ${{ matrix.desktop }}
-    strategy:
-      fail-fast: false
-      matrix:
-        desktop: [gnome, kde, cosmic]
-    uses: ./.github/workflows/wayland-fresh.yml
-    with:
-      desktop: ${{ matrix.desktop }}
       release_tag: ${{ inputs.release_tag }}
       ide_sha256: ${{ inputs.ide_sha256 }}

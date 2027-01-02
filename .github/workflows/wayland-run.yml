@@ -1,0 +1,132 @@
+name: Wayland | render
+on:
+  workflow_call:
+    inputs:
+      scenario:
+        required: true
+        type: string
+      desktop:
+        required: true
+        type: string
+      release_tag:
+        required: true
+        type: string
+      ide_sha256:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    container:
+      image: ${{ inputs.desktop == 'gnome' && 'ubuntu:24.04' || 'fedora:43' }}
+      options: >-
+        --user root --init --shm-size=1g
+        ${{ inputs.desktop == 'cosmic' && '--device-cgroup-rule="c 10:223 rwm"' || '' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: ci/wayland-probe
+    steps:
+      - name: Require an empty runner before installing any desktop
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -euo pipefail
+          [[ -z ${DISPLAY:-}${WAYLAND_DISPLAY:-}${WAYLAND_SOCKET:-}${XDG_CURRENT_DESKTOP:-} ]]
+          for file in /proc/[0-9]*/comm; do
+            read -r process < "$file" || continue
+            case "$process" in
+              gnome-shell|kwin*|cosmic-comp|Xorg|Xwayland|Xvfb|weston|sway) echo "Unexpected $process"; exit 1 ;;
+            esac
+          done
+          if command -v apt-get >/dev/null; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates
+          else
+            dnf -y install git-core tar gzip
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch and verify the Linux jar
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          IDE_SHA256: ${{ inputs.ide_sha256 }}
+        with:
+          script: |
+            const {data} = await github.rest.repos.getReleaseByTag({
+              ...context.repo, tag: process.env.RELEASE_TAG
+            })
+            const asset = data.assets.find(a => a.name === 'oculixide-5.0.0-complete-lux.jar')
+            if (!asset) throw Error('Missing complete Linux jar')
+            const result = await github.rest.repos.getReleaseAsset({
+              ...context.repo, asset_id: asset.id, headers: {accept: 'application/octet-stream'}
+            })
+            const jar = Buffer.from(result.data)
+            const sha = require('crypto').createHash('sha256').update(jar).digest('hex')
+            if (sha !== process.env.IDE_SHA256.toLowerCase()) throw Error('Unexpected jar SHA-256')
+            require('fs').mkdirSync('/opt', {recursive:true})
+            require('fs').writeFileSync('/opt/ide.jar', jar, {flag: 'wx'})
+            core.info('Verified ' + sha)
+
+      - name: Start a clean reference desktop without OculiX prerequisites
+        if: inputs.scenario == 'existing'
+        env:
+          REQUEST: ${{ inputs.desktop }}
+        run: bash scripts/inside.sh reference "$REQUEST"
+
+      - name: Detect the active desktop and install prerequisites without restarting it
+        if: inputs.scenario == 'existing'
+        run: bash scripts/inside.sh prepare
+
+      - name: Prepare the requested desktop from scratch
+        if: inputs.scenario == 'fresh'
+        env:
+          REQUEST: ${{ inputs.desktop }}
+        run: bash scripts/inside.sh prepare "$REQUEST"
+
+      - name: Render first scene
+        run: bash scripts/run.sh 1
+
+      - name: First public -r
+        run: |
+          rc=0
+          timeout -k 10s 180s java -jar /opt/ide.jar -r visual.sikuli || rc=$?
+          echo "exit $rc (expected 37)"
+          echo "$rc" > "$PROBE_DIR/exit"
+          test "$rc" -eq 37
+
+      - name: Verify the first capture and change the scene
+        run: bash scripts/run.sh 2
+
+      - name: Second public -r
+        run: |
+          rc=0
+          timeout -k 10s 180s java -jar /opt/ide.jar -r visual.sikuli || rc=$?
+          echo "exit $rc (expected 37)"
+          echo "$rc" > "$PROBE_DIR/exit"
+          test "$rc" -eq 37
+
+      - name: Verify both renders, exit codes and session identity
+        env:
+          EXPECTED: ${{ inputs.desktop }}
+        run: bash host.sh verify "$EXPECTED"
+
+      - name: Collect diagnostics and stop owned processes
+        if: always()
+        run: bash host.sh finish
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wayland-${{ inputs.scenario }}-${{ inputs.desktop }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ci/wayland-probe/out/
+          if-no-files-found: error
+          retention-days: 10
