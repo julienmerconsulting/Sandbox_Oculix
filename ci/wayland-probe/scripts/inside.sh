@@ -22,6 +22,9 @@ if [[ $1 == init ]]; then
   install -d -m 755 -o tester -g tester /out/session
   install -d -m 1777 /tmp/.X11-unix
   mkdir -p /var/lib/dbus
+  if [[ ! -s /etc/machine-id ]]; then
+    dbus-uuidgen > /etc/machine-id
+  fi
   dbus-uuidgen --ensure=/etc/machine-id
   dbus-uuidgen --ensure
   mkdir -p /run/dbus
