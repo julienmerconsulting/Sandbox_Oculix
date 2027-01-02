@@ -45,6 +45,19 @@ case ":${desktop,,}:" in
   *:cosmic:*) actual=cosmic; compositor=cosmic-comp; shell=cosmic-panel ;;
   *) echo "Unsupported desktop $desktop"; exit 1 ;;
 esac
+extension=oculix-window-control@oculix.org
+extension_dir="$(gui printenv XDG_DATA_HOME || true)"
+extension_dir="${extension_dir:-/home/pilot/.local/share}/gnome-shell/extensions/$extension"
+extension_state() {
+  local prefix=$1
+  gui gnome-extensions list > "evidence/$prefix.txt"
+  gui gnome-extensions info "$extension" > "evidence/$prefix-info.txt" 2>&1 || cat "evidence/$prefix-info.txt"
+  gui gsettings get org.gnome.shell enabled-extensions | tee "evidence/$prefix-enabled.txt"
+  gui gdbus call --session --dest org.gnome.Shell --object-path /org/oculix/WindowControl \
+    --method org.oculix.WindowControl.Version > "evidence/$prefix-dbus.txt" 2>&1 || true
+  cat "evidence/$prefix-dbus.txt"
+}
+
 if [[ $1 == baseline ]]; then
   [[ ! -e ide.jar ]]
   for i in {1..60}; do
@@ -64,8 +77,13 @@ if [[ $1 == baseline ]]; then
     gui gdbus call --session --dest org.kde.KWin --object-path /KWin --method org.kde.KWin.supportInformation > evidence/kwin.txt
     if command -v kwin-input; then echo 'Preinstalled kwin-input'; exit 1; fi
   elif [[ $actual == gnome ]]; then
-    gui gnome-extensions list > evidence/before.txt
-    if grep -Fxq oculix-window-control@oculix.org evidence/before.txt; then exit 1; fi
+    [[ ! -e $extension_dir ]]
+    extension_state before
+    if grep -Fxq "$extension" evidence/before.txt; then exit 1; fi
+    if gui gdbus call --session --dest org.gnome.Shell --object-path /org/oculix/WindowControl \
+        --method org.oculix.WindowControl.Version >/dev/null 2>&1; then
+      echo "Extension already active before deployment"; exit 1
+    fi
   fi
   exit 0
 fi
@@ -81,10 +99,19 @@ case "$1" in
         rc=0
         setup install || rc=$?
         echo "Setup install returned $rc"
-        gui gnome-extensions list > evidence/after.txt
-        gui gnome-extensions info oculix-window-control@oculix.org 2>&1 | tee evidence/extension.txt || true
-        gui gsettings get org.gnome.shell enabled-extensions
-        [[ $rc == 0 || $rc == 2 ]] ;;
+        echo "$rc" > evidence/install.exit
+        [[ $rc == 0 || $rc == 2 ]]
+        gui test -s "$extension_dir/extension.js"
+        gui cat "$extension_dir/metadata.json" | tee evidence/installed-metadata.json
+        gui sha256sum "$extension_dir/extension.js" | tee evidence/installed.sha256
+        extension_state installed
+        if [[ $rc == 2 ]]; then
+          enable_rc=0
+          gui timeout 15s gnome-extensions enable "$extension" || enable_rc=$?
+          echo "gnome-extensions enable returned $enable_rc"
+          echo "$enable_rc" > evidence/enable.exit
+          extension_state enabled
+        fi ;;
       kde)
         rpm=$(unzip -Z1 ide.jar | grep -E '^META-INF/wayland-robot-java/kwin-input/kwin-input-[^/]+\.x86_64\.rpm$')
         [[ -n $rpm && $rpm != *$'\n'* ]]
@@ -100,12 +127,16 @@ case "$1" in
         getfacl /dev/uinput ;;
     esac
     check_session
-    for i in {1..8}; do
-      if setup check; then check_session; exit 0; fi
-      sleep 1
-    done
-    echo 'Prerequisite not operational in the same login'
-    exit 1 ;;
+    # Record readiness separately from the public entry point. A pending
+    # GNOME login still gets a real -r; it cannot pass the postcondition.
+    check_rc=0
+    setup check || check_rc=$?
+    echo "$check_rc" > evidence/check.exit
+    check_session
+    if (( check_rc != 0 )); then
+      [[ $actual == gnome && $rc == 2 ]] || exit "$check_rc"
+      echo '::warning::Pending GNOME activation. Checking the public script in this same login.'
+    fi ;;
   verify)
     [[ $2 == "$actual" && $(cat /run/desktop-selected) == "$2" ]] ;;
   scene)
@@ -121,15 +152,17 @@ case "$1" in
     exit 1 ;;
   run)
     [[ $2 == 1 || $2 == 2 ]]
-    shift
-    pass=$1
-    shift
+    pass=$2
+    shift 2
     rc=0
     gui env "PROBE_PASS=$pass" timeout -k 10s 180s "$@" || rc=$?
     echo "$rc" > "evidence/$pass/exit"
     gui systemctl --user stop "witness-$pass" || true
     check_session
     echo "Run $pass exit $rc (expected 37)"
+    if [[ $actual == gnome ]]; then extension_state "run-$pass"; fi
+    setup check
+    check_session
     [[ $rc == 37 && -f evidence/$pass/passed && -s evidence/$pass/desktop.png && ! -e evidence/$pass/duplicate ]] ;;
   *) exit 64 ;;
 esac
